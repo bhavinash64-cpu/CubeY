@@ -1,0 +1,284 @@
+<style>
+.rubik-wrap { padding: 1rem 0; }
+.canvas-wrap { width: 100%; height: 420px; background: var(--color-background-secondary); border-radius: var(--border-radius-lg); position: relative; touch-action: none; cursor: grab; overflow: hidden; }
+.canvas-wrap:active { cursor: grabbing; }
+.canvas-wrap canvas { display: block; width: 100% !important; height: 100% !important; }
+.actions { display: flex; gap: 8px; margin: 12px 0; }
+.actions button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; }
+.moves { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.moves button { font-family: var(--font-mono); font-size: 14px; padding: 8px 4px; }
+.status { font-size: 13px; color: var(--color-text-secondary); margin-top: 10px; text-align: center; min-height: 18px; }
+</style>
+
+<h2 class="sr-only">Interactive 3D Rubik's cube with drag-to-orbit view, face-turn buttons, shuffle, and solve.</h2>
+
+<div class="rubik-wrap">
+  <div class="canvas-wrap" id="cw">
+    <canvas id="cube"></canvas>
+  </div>
+  <div class="actions">
+    <button id="btn-shuffle"><i class="ti ti-arrows-shuffle" aria-hidden="true"></i>Shuffle</button>
+    <button id="btn-solve"><i class="ti ti-wand" aria-hidden="true"></i>Solve</button>
+    <button id="btn-reset"><i class="ti ti-refresh" aria-hidden="true"></i>Reset</button>
+  </div>
+  <div class="moves">
+    <button data-m="U">U</button>
+    <button data-m="U'">U'</button>
+    <button data-m="D">D</button>
+    <button data-m="D'">D'</button>
+    <button data-m="L">L</button>
+    <button data-m="L'">L'</button>
+    <button data-m="R">R</button>
+    <button data-m="R'">R'</button>
+    <button data-m="F">F</button>
+    <button data-m="F'">F'</button>
+    <button data-m="B">B</button>
+    <button data-m="B'">B'</button>
+  </div>
+  <div class="status" id="status">Drag inside the cube area to rotate the view</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function () {
+  const wrap = document.getElementById('cw');
+  const canvas = document.getElementById('cube');
+  const status = document.getElementById('status');
+
+  let W = wrap.clientWidth;
+  let H = wrap.clientHeight;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(45, W / H, 0.1, 100);
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  renderer.setSize(W, H, false);
+  renderer.setPixelRatio(window.devicePixelRatio || 1);
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+  const dir = new THREE.DirectionalLight(0xffffff, 0.45);
+  dir.position.set(5, 8, 6);
+  scene.add(dir);
+  const dir2 = new THREE.DirectionalLight(0xffffff, 0.25);
+  dir2.position.set(-4, -3, -5);
+  scene.add(dir2);
+
+  // Standard Rubik's colors. +Y up white, +Z front green, +X right red.
+  const COL = {
+    R: 0xc41e3a, // right  (+X) red
+    L: 0xff5800, // left   (-X) orange
+    U: 0xf5f5f5, // up     (+Y) white
+    D: 0xffd500, // down   (-Y) yellow
+    F: 0x009e60, // front  (+Z) green
+    B: 0x0051ba, // back   (-Z) blue
+    inner: 0x111111
+  };
+
+  const cubeGroup = new THREE.Group();
+  scene.add(cubeGroup);
+  let cubies = [];
+
+  function buildCube() {
+    while (cubeGroup.children.length) cubeGroup.remove(cubeGroup.children[0]);
+    cubies = [];
+    const size = 0.95;
+    const geom = new THREE.BoxGeometry(size, size, size);
+    const edgeGeom = new THREE.EdgesGeometry(geom);
+
+    for (let x = -1; x <= 1; x++) {
+      for (let y = -1; y <= 1; y++) {
+        for (let z = -1; z <= 1; z++) {
+          const mats = [
+            new THREE.MeshLambertMaterial({ color: x ===  1 ? COL.R : COL.inner }),
+            new THREE.MeshLambertMaterial({ color: x === -1 ? COL.L : COL.inner }),
+            new THREE.MeshLambertMaterial({ color: y ===  1 ? COL.U : COL.inner }),
+            new THREE.MeshLambertMaterial({ color: y === -1 ? COL.D : COL.inner }),
+            new THREE.MeshLambertMaterial({ color: z ===  1 ? COL.F : COL.inner }),
+            new THREE.MeshLambertMaterial({ color: z === -1 ? COL.B : COL.inner }),
+          ];
+          const cubie = new THREE.Mesh(geom, mats);
+          cubie.position.set(x, y, z);
+          const lines = new THREE.LineSegments(
+            edgeGeom,
+            new THREE.LineBasicMaterial({ color: 0x000000 })
+          );
+          cubie.add(lines);
+          cubeGroup.add(cubie);
+          cubies.push(cubie);
+        }
+      }
+    }
+  }
+  buildCube();
+
+  // Camera orbit (custom — no OrbitControls dep)
+  let theta = Math.PI * 0.25;
+  let phi = Math.PI * 0.38;
+  const dist = 7.5;
+  function updateCam() {
+    camera.position.x = dist * Math.sin(phi) * Math.sin(theta);
+    camera.position.y = dist * Math.cos(phi);
+    camera.position.z = dist * Math.sin(phi) * Math.cos(theta);
+    camera.lookAt(0, 0, 0);
+  }
+  updateCam();
+
+  function loop() {
+    renderer.render(scene, camera);
+    requestAnimationFrame(loop);
+  }
+  loop();
+
+  // Drag to orbit
+  let dragging = false, lastX = 0, lastY = 0;
+  function onDown(e) {
+    dragging = true;
+    const p = e.touches ? e.touches[0] : e;
+    lastX = p.clientX; lastY = p.clientY;
+  }
+  function onMove(e) {
+    if (!dragging) return;
+    if (e.cancelable) e.preventDefault();
+    const p = e.touches ? e.touches[0] : e;
+    const dx = p.clientX - lastX;
+    const dy = p.clientY - lastY;
+    theta -= dx * 0.01;
+    phi -= dy * 0.01;
+    phi = Math.max(0.15, Math.min(Math.PI - 0.15, phi));
+    lastX = p.clientX; lastY = p.clientY;
+    updateCam();
+  }
+  function onUp() { dragging = false; }
+  wrap.addEventListener('mousedown', onDown);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  wrap.addEventListener('touchstart', onDown, { passive: false });
+  wrap.addEventListener('touchmove', onMove, { passive: false });
+  wrap.addEventListener('touchend', onUp);
+
+  // Resize
+  function resize() {
+    W = wrap.clientWidth; H = wrap.clientHeight;
+    renderer.setSize(W, H, false);
+    camera.aspect = W / H;
+    camera.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', resize);
+
+  // Moves: [axis, layer, direction]. Direction +1 = +pi/2 around axis (right-hand rule).
+  const MOVES = {
+    "U":  ['y',  1, -1], "U'": ['y',  1,  1],
+    "D":  ['y', -1,  1], "D'": ['y', -1, -1],
+    "R":  ['x',  1, -1], "R'": ['x',  1,  1],
+    "L":  ['x', -1,  1], "L'": ['x', -1, -1],
+    "F":  ['z',  1, -1], "F'": ['z',  1,  1],
+    "B":  ['z', -1,  1], "B'": ['z', -1, -1]
+  };
+
+  let history = [];
+  let busy = false;
+
+  function rotateSlice(axis, layer, dir, duration) {
+    return new Promise(resolve => {
+      const pivot = new THREE.Group();
+      scene.add(pivot);
+      const affected = cubies.filter(c => Math.round(c.position[axis]) === layer);
+      affected.forEach(c => pivot.attach(c));
+      const target = (Math.PI / 2) * dir;
+      const start = performance.now();
+      function step() {
+        const t = Math.min(1, (performance.now() - start) / duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        pivot.rotation[axis] = target * eased;
+        if (t < 1) {
+          requestAnimationFrame(step);
+        } else {
+          pivot.rotation[axis] = target;
+          pivot.updateMatrixWorld();
+          affected.forEach(c => {
+            cubeGroup.attach(c);
+            c.position.x = Math.round(c.position.x);
+            c.position.y = Math.round(c.position.y);
+            c.position.z = Math.round(c.position.z);
+          });
+          scene.remove(pivot);
+          resolve();
+        }
+      }
+      step();
+    });
+  }
+
+  async function doMove(notation, record, duration) {
+    if (busy) return;
+    busy = true;
+    const [axis, layer, dir] = MOVES[notation];
+    await rotateSlice(axis, layer, dir, duration || 220);
+    if (record !== false) history.push(notation);
+    busy = false;
+  }
+
+  function inverse(n) { return n.endsWith("'") ? n[0] : n + "'"; }
+
+  async function shuffle() {
+    if (busy) return;
+    setStatus('Shuffling...');
+    const keys = Object.keys(MOVES);
+    let lastAxis = null;
+    for (let i = 0; i < 22; i++) {
+      let m, tries = 0;
+      do {
+        m = keys[Math.floor(Math.random() * keys.length)];
+        tries++;
+      } while (m[0] === lastAxis && tries < 6);
+      lastAxis = m[0];
+      busy = true;
+      const [axis, layer, dir] = MOVES[m];
+      await rotateSlice(axis, layer, dir, 110);
+      history.push(m);
+      busy = false;
+    }
+    setStatus('Scrambled. Hit Solve to unwind.');
+  }
+
+  async function solve() {
+    if (busy) return;
+    if (history.length === 0) {
+      flashStatus('Already solved.');
+      return;
+    }
+    setStatus('Solving...');
+    while (history.length > 0) {
+      const last = history.pop();
+      const inv = inverse(last);
+      busy = true;
+      const [axis, layer, dir] = MOVES[inv];
+      await rotateSlice(axis, layer, dir, 110);
+      busy = false;
+    }
+    flashStatus('Solved.');
+  }
+
+  function reset() {
+    if (busy) return;
+    history = [];
+    buildCube();
+    flashStatus('Reset to solved state.');
+  }
+
+  const defaultStatus = 'Drag inside the cube area to rotate the view';
+  function setStatus(t) { status.textContent = t; }
+  function flashStatus(t) {
+    status.textContent = t;
+    clearTimeout(flashStatus._t);
+    flashStatus._t = setTimeout(() => { status.textContent = defaultStatus; }, 1600);
+  }
+
+  document.getElementById('btn-shuffle').onclick = shuffle;
+  document.getElementById('btn-solve').onclick = solve;
+  document.getElementById('btn-reset').onclick = reset;
+  document.querySelectorAll('.moves [data-m]').forEach(btn => {
+    btn.addEventListener('click', () => doMove(btn.dataset.m, true, 200));
+  });
+})();
+</script>
